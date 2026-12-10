@@ -1,4 +1,4 @@
-"""album: what's playing (cmus, or the phone's Spotify through the rice spotify bridge) and its cover's colours — a
+"""album: what's playing (cmus, Pollen, or the phone's Spotify through the rice spotify bridge) and its cover's colours — a
 small palette of its most vivid ones, for the LED strip to move through with the music. Shell-independent: it
 asks MPRIS itself (playerctl), so it works under liquid, PureShell and MacShell alike."""
 import asyncio
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-PLAYERS = ("cmus", "spotify_rice")           # music only: browsers and videos don't count
+PLAYERS = ("cmus", "spotify_rice", "pollen")  # music only: browsers and videos don't count
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "rice/album-art"
 
 

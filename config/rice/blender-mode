@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# blender-mode [on|off|toggle|status]  (SUPER+B toggles)
+# Strips the desktop down so Blender gets the T440 to itself:
+#   stops the Quickshell shell (bar, island, lyrics, visualizer, live wallpaper), the pet, the infinite-desktop
+#   daemon and the LED service, and turns off Hyprland's animations, blur, shadows, rounding, gaps and transparency.
+# Turning it off puts back only what was running before (remembered in the state file) and reloads the rice's look.
+# Blender is started if it isn't running. Music (spotify.service) and drive sync are left alone.
+
+STATE="$HOME/.local/state/rice/blender-mode"
+RICE_DIR="$HOME/.config/rice"
+PET_PROC="hyprland-pets/src/larry.py"
+INFINITE="python3 $HOME/scripts/infinite_desktop_core.py 1.6"
+BLENDER=$(command -v blender-bin-5.3.0 || command -v blender)
+
+note() { hyprctl notify "$1" 2500 0 "$2" >/dev/null 2>&1; }   # Hyprland's own popup: works with no shell running
+shell_cfg() {
+    local rice; rice=$(cat "$RICE_DIR/current" 2>/dev/null)
+    sed -n 's/^quickshell *= *"\([^"]*\)".*/\1/p' "$RICE_DIR/themes/$rice/theme.toml" 2>/dev/null
+}
+
+on() {
+    [[ -f $STATE ]] && { note 1 "Blender mode is already on"; return; }
+    mkdir -p "$(dirname "$STATE")"
+    local cfg; cfg=$(shell_cfg)
+    {
+        [[ -n $cfg ]] && qs -c "$cfg" ipc show >/dev/null 2>&1 && echo "shell=1"
+        pgrep -f "$PET_PROC" >/dev/null && echo "pet=1"
+        pgrep -f infinite_desktop_core.py >/dev/null && echo "infinite=1"
+        systemctl --user is-active --quiet leds.service && echo "leds=1"
+        pgrep -x mako >/dev/null && echo "mako=1"
+    } > "$STATE"
+
+    [[ -n $cfg ]] && qs kill -c "$cfg" >/dev/null 2>&1
+    pkill -f "$RICE_DIR/cava-run" 2>/dev/null          # visualizer helpers the shell may leave behind
+    pkill -x mako 2>/dev/null
+    pkill -f "$PET_PROC" 2>/dev/null
+    pkill -f infinite_desktop_core.py 2>/dev/null
+    systemctl --user stop leds.service 2>/dev/null
+
+    hyprctl eval 'hl.config({
+        animations = { enabled = false },
+        decoration = {
+            rounding = 0, active_opacity = 1.0, inactive_opacity = 1.0, dim_inactive = false,
+            blur = { enabled = false }, shadow = { enabled = false },
+        },
+        general = { gaps_in = 0, gaps_out = 0, border_size = 1 },
+        misc = { background_color = 0x000000 },
+    })' >/dev/null
+
+    note 5 "Blender mode on (SUPER+B to leave)"
+    if [[ -n $BLENDER ]] && ! pgrep -f "blender-bin|/blender$" >/dev/null; then
+        setsid -f "$BLENDER" >/dev/null 2>&1
+    fi
+}
+
+off() {
+    [[ -f $STATE ]] || { note 1 "Blender mode is already off"; return; }
+    # shellcheck disable=SC1090
+    local shell= pet= infinite= leds= mako=
+    source "$STATE"
+    rm -f "$STATE"
+
+    hyprctl reload >/dev/null                         # the rice's look back (autostart only runs at login)
+    [[ -n $shell || -n $mako ]] && setsid -f "$RICE_DIR/rice" shell >/dev/null 2>&1
+    [[ -n $pet ]] && setsid -f "$RICE_DIR/rice" pet >/dev/null 2>&1
+    [[ -n $infinite ]] && setsid -f bash -c "$INFINITE > /tmp/infinite-desktop.log 2>&1"
+    [[ -n $leds ]] && systemctl --user start leds.service
+    note 5 "Blender mode off"
+}
+
+case ${1:-toggle} in
+    on) on ;;
+    off) off ;;
+    toggle) if [[ -f $STATE ]]; then off; else on; fi ;;
+    status) [[ -f $STATE ]] && echo on || echo off ;;
+    *) echo "usage: blender-mode [on|off|toggle|status]" >&2; exit 2 ;;
+esac

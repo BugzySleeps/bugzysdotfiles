@@ -36,7 +36,7 @@ hl.monitor({
 
 -- Set programs that you use
 local terminal    = "kitty"
-local fileManager = "dolphin"
+local fileManager = "thunar"
 local menu = "~/.config/rice/qs-ipc launcher toggle -- wofi --show drun"  -- the Quickshell rice's launcher, else wofi
 
 -------------------
@@ -65,8 +65,8 @@ end)
 
 -- See https://wiki.hypr.land/Configuring/Advanced-and-Cool/Environment-variables/
 
-hl.env("XCURSOR_THEME", "Adwaita")
-hl.env("HYPRCURSOR_THEME", "Adwaita")
+hl.env("XCURSOR_THEME", "Calcite-Cursors")
+hl.env("HYPRCURSOR_THEME", "Calcite-Cursors")
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
 
@@ -293,9 +293,10 @@ end)
 hl.bind(mainMod .. " + R", hl.dsp.exec_cmd(menu))
 hl.bind("ALT + Tab",         hl.dsp.exec_cmd("~/.config/rice/qs-ipc switcher next"))  -- window switcher (let go of ALT to switch)
 hl.bind("ALT + SHIFT + Tab", hl.dsp.exec_cmd("~/.config/rice/qs-ipc switcher prev"))
-hl.bind(mainMod .. " + B",         hl.dsp.exec_cmd("~/.config/rice/qs-ipc activity toggle"))  -- Activity: the system as bubbles (NostalgiaShell)
+hl.bind(mainMod .. " + B",         hl.dsp.exec_cmd("~/.config/rice/blender-mode toggle"))  -- Blender mode: shell, pet, LEDs and eye candy off so Blender gets the hardware
 hl.bind(mainMod .. " + O",         hl.dsp.exec_cmd("~/.config/rice/qs-ipc overview toggle"))  -- every workspace at once; drag windows between them
 hl.bind(mainMod .. " + A",         hl.dsp.exec_cmd("~/.config/rice/qs-ipc panel toggle quick"))  -- quick settings (PureShell)
+hl.bind(mainMod .. " + SHIFT + A", hl.dsp.exec_cmd("~/scripts/airpods-switch"))  -- AirPods: this computer <-> phone
 hl.bind(mainMod .. " + ALT + S",   hl.dsp.exec_cmd("qs -c switcher -n"))  -- the shell switcher (every rice, without a flash)
 hl.bind(mainMod .. " + I",         hl.dsp.exec_cmd("~/.config/rice/qs-ipc settings toggle"))  -- settings
 hl.bind(mainMod .. " + SHIFT + V", hl.dsp.exec_cmd("~/.config/rice/qs-ipc clipboard toggle"))  -- clipboard history
@@ -422,6 +423,44 @@ hl.window_rule({
     center = true,
 })
 
+-- Squelch (~/squelch, iPod-style music remote): floats; it sizes itself to the chosen model and draws its own body
+hl.window_rule({
+    name        = "float-squelch",
+    match       = { class = "^squelch$" },
+    float       = true,
+    center      = true,
+    border_size = 0,
+    no_shadow   = true,
+    no_blur     = true,                   -- it's see-through round the body: don't frost what shows through
+    opacity     = "1.0 override 1.0 override",   -- and don't fade it when unfocused
+    no_anim     = true,                   -- it resizes itself (model switch, turning for video): animating
+                                          -- the resize cropped the body mid-change
+})
+
+-- Wimp (~/wimp, classic WMP .wmz skins): floats; every skin view is its own odd-shaped see-through window
+hl.window_rule({
+    name        = "float-wimp",
+    match       = { class = "^wimp$" },
+    float       = true,
+    border_size = 0,
+    no_shadow   = true,
+    no_blur     = true,
+    opacity     = "1.0 override 1.0 override",
+    no_anim     = true,                   -- skins resize/reshape themselves from script
+})
+
+-- Dial (~/dial, vintage world radio): floats; it draws its own arched wooden body on a see-through window
+hl.window_rule({
+    name        = "float-dial",
+    match       = { class = "^dial$" },
+    float       = true,
+    center      = true,
+    border_size = 0,
+    no_shadow   = true,                   -- the radio draws its own shadow and feet
+    no_blur     = true,                   -- see-through round the arch: don't frost what shows through
+    opacity     = "1.0 override 1.0 override",
+})
+
 -- MacShell's System Settings: a floating window in the middle, like on a Mac
 hl.window_rule({
     name   = "float-macshell-settings",
@@ -479,31 +518,6 @@ hl.layer_rule({
     match        = { namespace = "^mac-(bar|dock|menu|panel|spotlight|banners)$" },
     blur         = true,
     ignore_alpha = 0.05,
-})
-
--- NostalgiaShell (the nostalgia rice) animates its own bar, dock and panels; frost behind the Home Menu and panels
-hl.layer_rule({
-    name    = "nostalgia-shell-no-anim",
-    match   = { namespace = "^nostalgia-" },
-    no_anim = true,
-})
-hl.layer_rule({
-    name         = "nostalgia-glass",
-    match        = { namespace = "^nostalgia-(bar|dock|island|side)$" },  -- the bar's, dock's and island's smoked glass
-    blur         = true,
-    ignore_alpha = 0.25,
-})
-hl.layer_rule({
-    name         = "nostalgia-desk-frost",
-    match        = { namespace = "^nostalgia-desk$" },   -- the desktop grid's tiles: frosted over a busy wallpaper
-    blur         = true,
-    ignore_alpha = 0.3,                                  -- (not the faint cursor glow round them)
-})
-hl.layer_rule({
-    name         = "nostalgia-frost",
-    match        = { namespace = "^nostalgia-(power)$" },  -- not the Home Menu: blurring the whole screen behind it lagged
-    blur         = true,
-    ignore_alpha = 0.1,
 })
 
 -- Bloom (the bloom rice) animates its own island, panels and widgets

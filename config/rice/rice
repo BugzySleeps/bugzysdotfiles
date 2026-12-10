@@ -18,6 +18,7 @@
                      window borders crossfade to it; the wallpaper and the theme stay as they are
                      (and the terminals); with --wall, the wallpaper too: one made from the cover's colours
   rice accent off    back to the theme's colours
+  rice wallcache [image...]  make the screen-sized copies + thumbnails every shell loads (~/.cache/rice/walls)
   rice walls --json  the wallpapers on offer, each with the palette it would give (for the Quickshell picker)
 
 Themes live in ~/.config/rice/themes/<name>/theme.toml.
@@ -249,12 +250,94 @@ def wall_dir(theme):
     return Path(os.path.expanduser(theme.get("wallpaper_dir", "~/Pictures/wallpapers")))
 
 
+# ── wallpaper cache ─────────────────────────────────────────────────────────
+# Every shell shows its wallpaper from a copy sized to the screen and its pickers from small thumbnails,
+# so a 6K picture isn't decoded again on every start or every time a picker opens. Named by the md5 of the
+# original's path (the shells work the same name out with Qt.md5), remade when the original is newer.
+WALLCACHE = Path(os.path.expanduser("~/.cache/rice/walls"))
+THUMB = (640, 360)
+
+
+def wall_cache_path(path, kind):
+    import hashlib
+    return WALLCACHE / f"{hashlib.md5(str(path).encode()).hexdigest()}-{kind}.jpg"
+
+
+def biggest_screen():
+    try:
+        out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True).stdout
+        mons = json.loads(out)
+        return max(m["width"] for m in mons), max(m["height"] for m in mons)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return 1920, 1080
+
+
+def wall_cache(path, kind, screen=None):
+    """The cached copy of `path` ("thumb" | "screen"), made if it's missing or older than the original.
+    None if the original isn't an image we can read."""
+    src = Path(path)
+    if not src.is_file():
+        return None
+    out = wall_cache_path(src, kind)
+    try:
+        if out.stat().st_mtime >= src.stat().st_mtime:
+            return out
+    except FileNotFoundError:
+        pass
+    from PIL import Image
+    try:
+        im = Image.open(src)
+        im.draft("RGB", (THUMB if kind == "thumb" else (screen or biggest_screen())))   # JPEGs decode smaller at once
+        im = im.convert("RGB")
+    except Exception:
+        return None
+    w, h = THUMB if kind == "thumb" else (screen or biggest_screen())
+    f = max(w / im.width, h / im.height)          # cover the box (the shells crop to fill)
+    if f < 1:
+        im = im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.LANCZOS)
+    WALLCACHE.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(f".{os.getpid()}.tmp")
+    im.save(tmp, "JPEG", quality=85 if kind == "thumb" else 93, optimize=True)
+    tmp.replace(out)
+    return out
+
+
+def warm_walls(paths=None):
+    """Make every missing / stale cached copy: the given pictures, else every theme's own wallpaper and
+    everything in the wallpaper folders."""
+    if not paths:
+        found = set()
+        for n in themes():
+            t = load(n, picked=False)
+            if t.get("wallpaper"):
+                found.add(os.path.expanduser(t["wallpaper"]))
+            d = wall_dir(t)
+            if d.is_dir():
+                found |= {str(p) for p in d.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")}
+        for f in WALLSTATE.glob("*.json") if WALLSTATE.is_dir() else []:
+            try:
+                found.add(json.loads(f.read_text())["path"])
+            except (json.JSONDecodeError, KeyError):
+                pass
+        state = Path(os.path.expanduser("~/.local/state/studio/wallpaper"))
+        if state.is_file() and state.read_text().strip():
+            found.add(state.read_text().strip())
+        paths = sorted(found)
+    screen = biggest_screen()
+    for p in paths:
+        wall_cache(p, "screen", screen)
+        wall_cache(p, "thumb")
+
+
 def walls(name):
     """The picker's list: the theme's own wallpaper first, then every image in wallpaper_dir."""
     raw = load(name, picked=False)
     state = wall_state(name)
     picked = state["path"] if state and Path(state["path"]).is_file() else None
+    own = os.path.expanduser(raw.get("wallpaper", ""))
+    own_thumb = wall_cache(own, "thumb") if own else None
     out = [{"name": "default", "label": f"{name} default", "path": raw.get("wallpaper", ""), "own": True,
+            "thumb": str(own_thumb) if own_thumb else "",
             "current": picked is None, "colors": raw["colors"], "term": palette_term(raw)}]
     d = wall_dir(raw)
     images = sorted(p for p in d.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")) if d.is_dir() else []
@@ -262,7 +345,9 @@ def walls(name):
         hue, colour = tone(img)
         t = load(name, picked=False)
         recolour(t, hue, colour)
+        thumb = wall_cache(img, "thumb")
         out.append({"name": str(img), "label": img.stem, "path": str(img), "own": False,
+                    "thumb": str(thumb) if thumb else "",
                     "current": str(img) == picked, "hue": round(hue * 360), "mono": colour == 0,
                     "colors": t["colors"], "term": palette_term(t)})
     return out
@@ -287,6 +372,7 @@ def set_wall(arg):
         if not img.is_file():
             sys.exit(f"rice: no image {img}")
         hue, colour = tone(img)
+        wall_cache(img, "screen")                  # so the shell shows it from the screen-sized copy at once
         WALLSTATE.mkdir(parents=True, exist_ok=True)
         statefile.write_text(json.dumps({"path": str(img), "hue": hue, "colour": colour}) + "\n")
         label = img.stem
@@ -346,6 +432,8 @@ def set_shell(theme):
     if want:
         sh("pkill", "-x", "mako")
         spawn("qs", "-c", want, "-n")              # -n: does nothing if it's already running
+        # fill in any missing cached wallpapers in the background (shells show them from ~/.cache/rice/walls)
+        spawn("nice", "-n", "15", os.path.realpath(__file__), "wallcache")
     elif running("^mako"):
         sh("makoctl", "reload")
     elif shutil.which("mako"):
@@ -716,13 +804,19 @@ def main():
     elif arg == "pet":                          # used by Hyprland autostart
         name = current()
         set_pet(load(name) if name else {"pet": True})
-    elif arg == "shell":                        # used by Hyprland autostart
+    elif arg == "shell":                        # used by Hyprland autostart (and D-Bus, when something notifies)
         name = current()
-        if name:
+        if os.path.exists(os.path.expanduser("~/.local/state/rice/blender-mode")):
+            # blender-mode is on: a notification must not bring the whole shell back, mako is enough
+            if shutil.which("mako") and not running("^mako"):
+                spawn("mako")
+        elif name:
             write_palette(load(name))
             set_shell(load(name))
         elif shutil.which("mako"):
             spawn("mako")
+    elif arg == "wallcache":                    # make the cached copies (all of them, or the given pictures)
+        warm_walls(sys.argv[2:])
     elif arg == "reload":
         apply(current() or sys.exit("rice: no current theme"))
     else:

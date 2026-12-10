@@ -13,6 +13,8 @@ visualizers hear it through the microphone instead of this computer's sound (~/.
 State: ~/.local/state/rice/spotify.json (private): {"client_id": "..."} from developer.spotify.com/dashboard (an app
 with the redirect URI http://127.0.0.1:8888/callback and the Web API ticked), then the login's tokens."""
 import asyncio
+import http.client
+import threading
 import base64
 import hashlib
 import json
@@ -129,23 +131,55 @@ class Limited(Exception):
         self.wait = wait
 
 
+class HttpError(Exception):
+    def __init__(self, code, body=b""):
+        super().__init__(f"HTTP {code}")
+        self.code, self.body = code, body
+
+
+_pool, _pool_lock = [], threading.Lock()
+
+
+def _request(method, path, data, headers):
+    """One Web API request over a kept-alive HTTPS connection: no DNS + connect + TLS handshake
+    per call, which on a laggy connection was most of a skip's delay."""
+    for attempt in (0, 1):
+        with _pool_lock:
+            conn = _pool.pop() if _pool else None
+        fresh = conn is None
+        if fresh:
+            conn = http.client.HTTPSConnection("api.spotify.com", timeout=10)
+        try:
+            conn.request(method, "/v1" + path, body=data, headers=headers)
+            r = conn.getresponse()
+            body = r.read()
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            if fresh or attempt:
+                raise
+            continue                                 # a kept connection had gone stale: once more on a new one
+        with _pool_lock:
+            _pool.append(conn)
+        return r.status, r.headers, body
+
+
 def call(method, path, body=None):
     """the Web API: parsed JSON, or None (204: nothing playing / done)"""
-    req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body is not None else
-                                 (b"" if method in ("PUT", "POST") else None),
-                                 headers={"Authorization": "Bearer " + token(), "Content-Type": "application/json"})
+    data = json.dumps(body).encode() if body is not None else (b"" if method in ("PUT", "POST") else None)
+    status, headers, raw = _request(method, path, data,
+                                    {"Authorization": "Bearer " + token(), "Content-Type": "application/json"})
+    if status == 429:
+        raise Limited(int(headers.get("Retry-After", "30")))
+    if status == 401:                                # the token went stale early: refresh once and try again
+        d = load()
+        d["expires_at"] = 0
+        save(d)
+    if status >= 400:
+        raise HttpError(status, raw)
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            data = r.read()
-            return json.loads(data) if data.strip() else None
-    except urllib.error.HTTPError as e:
-        if e.code == 429:
-            raise Limited(int(e.headers.get("Retry-After", "30")))
-        if e.code == 401:                            # the token went stale early: refresh once and try again
-            d = load()
-            d["expires_at"] = 0
-            save(d)
-        raise
+        return json.loads(raw) if raw.strip() else None
+    except ValueError:
+        return None
 
 
 # ── MPRIS ───────────────────────────────────────────────────────────
@@ -190,7 +224,7 @@ class Root(ServiceInterface):
 
     @dbus_property(access=R)
     def SupportedUriSchemes(self) -> "as":
-        return []
+        return ["spotify"]
 
     @dbus_property(access=R)
     def SupportedMimeTypes(self) -> "as":
@@ -223,6 +257,7 @@ class Player(ServiceInterface):
 
     @method()
     def Next(self):
+        self.b.skipped()                             # show what's next right away (from the queue), then confirm
         self._do("POST", "/me/player/next")
 
     @method()
@@ -240,7 +275,9 @@ class Player(ServiceInterface):
 
     @method()
     def OpenUri(self, uri: "s"):
-        pass
+        # spotify:album:ID / track / playlist / artist plays it; spotify:search:<album|track|artist>:<words> plays
+        # the first match
+        asyncio.get_running_loop().create_task(self.b.open_uri(uri))
 
     @signal()
     def Seeked(self) -> "x":
@@ -313,7 +350,10 @@ def parse(p):
     """Spotify's player state → (playing, track or None, progress ms, device name)"""
     if not p or not p.get("item"):
         return False, None, 0, ""
-    it = p["item"]
+    return bool(p.get("is_playing")), track_of(p["item"]), p.get("progress_ms", 0), p.get("device", {}).get("name", "")
+
+
+def track_of(it):
     if it.get("type") == "episode":
         artists, album, imgs = [it.get("show", {}).get("name", "")], it.get("show", {}).get("name", ""), it.get("images", [])
     else:
@@ -323,7 +363,7 @@ def parse(p):
     track = {"id": it.get("id") or it.get("uri", "local"), "title": it.get("name", ""), "artists": artists,
              "album": album, "art": art, "length": it.get("duration_ms", 0),
              "url": it.get("external_urls", {}).get("spotify", "")}
-    return bool(p.get("is_playing")), track, p.get("progress_ms", 0), p.get("device", {}).get("name", "")
+    return track
 
 
 class Bridge:
@@ -340,19 +380,62 @@ class Bridge:
     def position_us(self):
         return self.position_ms() * 1000
 
+    def skipped(self):
+        nxt = getattr(self, "upnext", None)
+        if nxt and self.track and nxt.get("id") != self.track.get("id"):
+            self.upnext = None
+            self.apply(True, nxt, 0, self.device)
+
+    async def learn_next(self):
+        """what's up next, once per track, so a skip can show it before Spotify answers"""
+        tid = (self.track or {}).get("id")
+        if not tid or tid == getattr(self, "next_for", None):
+            return
+        self.next_for = tid
+        try:
+            q = await asyncio.to_thread(call, "GET", "/me/player/queue")
+            items = (q or {}).get("queue") or []
+            self.upnext = track_of(items[0]) if items else None
+        except Exception as e:
+            log("queue:", e)
+
     def jumped(self, ms):
         self.progress, self.at = ms, time.monotonic()
         self.player.Seeked()
 
-    async def control(self, verb, path, then=None):
+    async def control(self, verb, path, then=None, body=None):
         try:
-            await asyncio.to_thread(call, verb, path)
+            await asyncio.to_thread(call, verb, path, body)
             if then:
                 then()
         except Exception as e:
             log("control", path, "failed:", e)
         await asyncio.sleep(0.4)                          # then look again soon, to show what it did
         self.wake.set()
+
+    async def open_uri(self, uri):
+        try:
+            parts = uri.split(":", 3)
+            queue = len(parts) == 4 and parts[1] == "queue"      # spotify:queue:track:<words>: line it up next
+            if queue:
+                parts[1] = "search"
+            if len(parts) == 4 and parts[1] == "search":
+                kind, words = parts[2], urllib.parse.unquote(parts[3])
+                found = await asyncio.to_thread(call, "GET", "/search?" + urllib.parse.urlencode(
+                    {"q": words, "type": kind, "limit": 1}))
+                items = ((found or {}).get(kind + "s") or {}).get("items") or []
+                if not items:
+                    log("open: nothing found for", kind, words)
+                    return
+                uri = items[0]["uri"]
+            if queue:
+                await self.control("POST", "/me/player/queue?uri=" + urllib.parse.quote(uri))
+                return
+            kind = uri.split(":")[1] if uri.count(":") >= 2 else ""
+            body = {"uris": [uri]} if kind == "track" else {"context_uri": uri}
+            await self.control("PUT", "/me/player/play", body=body)
+        except Exception as e:
+            log("open", uri, "failed:", e)
 
     def apply(self, playing, track, progress, device):
         changed = {}
@@ -389,6 +472,7 @@ class Bridge:
             try:
                 p = await asyncio.to_thread(call, "GET", "/me/player?additional_types=episode")
                 self.apply(*parse(p))
+                await self.learn_next()
                 if self.playing and self.track:
                     # often while playing (a skip on the phone shows quickly), and right as the track ends
                     left = (self.track["length"] - self.position_ms()) / 1000

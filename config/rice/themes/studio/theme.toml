@@ -1,0 +1,64 @@
+# Studio — for working in Photoshop. Neutral greys only (nothing tints how you see colour), a flat grey
+# backdrop, no animations, no blur, no shadows, no transparency. Its own tiny Quickshell shell,
+# Studio (~/.config/quickshell/studio): a thin bar with workspace dots and the time, and quiet toasts.
+quickshell = "studio"
+waybar = false
+wallpaper_by_shell = true     # the shell draws a flat neutral grey, no image
+wallpaper_picker = false
+recolour = false
+wofi_font = '"Google Sans Flex"'
+pet = false
+mouse = "#9a9a9a"
+
+[colors]
+bg0 = "#2a2a2a"
+bg1 = "#1e1e1e"
+bg2 = "#323232"
+bg3 = "#3c3c3c"
+border = "#5a5a5a"
+accent = "#d4d4d4"
+accent2 = "#9a9a9a"
+fg = "#d4d4d4"
+dim = "#7a7a7a"
+bright = "#f2f2f2"
+
+[hypr]
+border_size = 1
+blur = false
+border_active = ["#6a6a6a"]
+border_angle = 0
+border_inactive = "#2e2e2e"
+shadow = "#00000000"
+rounding = 0
+
+[term]
+bg = "#1e1e1e"
+fg = "#d4d4d4"
+opacity = 1.0
+cursor = "#d4d4d4"
+selection = "#3c3c3c"
+url = "#8fa8c0"
+color0 = "#2a2a2a"
+color1 = "#c98a8a"
+color2 = "#9fb88f"
+color3 = "#c9b98a"
+color4 = "#8fa8c0"
+color5 = "#b39ab8"
+color6 = "#8fb8b3"
+color7 = "#c8c8c8"
+color8 = "#5a5a5a"
+color9 = "#d69e9e"
+color10 = "#b2c9a3"
+color11 = "#d6c89e"
+color12 = "#a3bad1"
+color13 = "#c4aec9"
+color14 = "#a3c9c4"
+color15 = "#e6e6e6"
+
+[fastfetch]
+logo = "gentoo_small"
+logo1 = "#d4d4d4"
+logo2 = "#7a7a7a"
+separator = " · "
+rule = "────────────────────────"
+symbol = "block"

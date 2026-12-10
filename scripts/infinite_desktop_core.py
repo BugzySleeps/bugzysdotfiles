@@ -157,6 +157,14 @@ def pan_other_windows(excluded_addr, dx, dy, workspace_id):
     except:
         pass
 
+def get_cursor_pos():
+    try:
+        r = subprocess.run(['hyprctl', 'cursorpos', '-j'], capture_output=True, text=True, timeout=0.1)
+        c = json.loads(r.stdout)
+        return c['x'], c['y']
+    except:
+        return None
+
 def get_monitor_center():
     """Devuelve el centro del monitor enfocado."""
     try:
@@ -201,35 +209,32 @@ def monitor_window_drag():
                 window = get_focused_window()
                 if window and window.get('address') == dragged_window_addr:
                     current_bounds = get_window_bounds(window)
-                    monitor = get_monitor_bounds()
-                    MARGIN = 10
-                    
-                    touch_left   = current_bounds['left']   <= monitor['left']   + MARGIN
-                    touch_right  = current_bounds['right']  >= monitor['right']  - MARGIN
-                    touch_top    = current_bounds['top']    <= monitor['top']    + MARGIN
-                    touch_bottom = current_bounds['bottom'] >= monitor['bottom'] - MARGIN
-                    
-                    if (touch_left or touch_right or touch_top or touch_bottom) and (mouse_dx != 0 or mouse_dy != 0):
+                    # Only pan when the CURSOR is pinned against a screen edge
+                    # (not when the window's edge merely touches it). The cursor
+                    # can't go further, so the dragged window stays put on
+                    # screen while the rest of the desktop scrolls past it.
+                    cur = get_cursor_pos()
+                    if cur and (mouse_dx != 0 or mouse_dy != 0):
+                        monitor = get_monitor_bounds()
+                        EDGE = 2
+                        cx, cy = cur
+                        at_left   = cx <= monitor['left'] + EDGE
+                        at_right  = cx >= monitor['right'] - 1 - EDGE
+                        at_top    = cy <= monitor['top'] + EDGE
+                        at_bottom = cy >= monitor['bottom'] - 1 - EDGE
+
                         pan_dx = 0
                         pan_dy = 0
-                        
-                        if touch_right and mouse_dx > 0:
+                        if (at_right and mouse_dx > 0) or (at_left and mouse_dx < 0):
                             pan_dx = -mouse_dx
-                        elif touch_left and mouse_dx < 0:
-                            pan_dx = -mouse_dx
-                        
-                        if touch_bottom and mouse_dy > 0:
+                        if (at_bottom and mouse_dy > 0) or (at_top and mouse_dy < 0):
                             pan_dy = -mouse_dy
-                        elif touch_top and mouse_dy < 0:
-                            pan_dy = -mouse_dy
-                        
+
                         if pan_dx != 0 or pan_dy != 0:
-                            r = subprocess.run(['hyprctl', 'activeworkspace', '-j'], 
-                                             capture_output=True, text=True, timeout=0.1)
-                            ws = json.loads(r.stdout)
-                            workspace_id = ws['id']
-                            pan_other_windows(dragged_window_addr, int(pan_dx), int(pan_dy), workspace_id)
-                    
+                            workspace_id = window.get('workspace', {}).get('id')
+                            if workspace_id is not None:
+                                pan_other_windows(dragged_window_addr, int(pan_dx), int(pan_dy), workspace_id)
+
                     last_window_bounds = current_bounds
                 else:
                     window_drag_active = False
@@ -477,9 +482,10 @@ except:
     pass
 
 threading.Thread(target=device_manager, daemon=True).start()
-threading.Thread(target=monitor_window_drag, daemon=True).start()
+# Drag-to-edge panning disabled (2026-12-05): dragging a window never moves the desktop.
+# threading.Thread(target=monitor_window_drag, daemon=True).start()
 print("Infinite Desktop activo (deteccion automatica de dispositivos)", flush=True)
-print("Super+click: Arrastrar ventana (al tocar borde, el raton mueve el resto)", flush=True)
+print("Super+click: Arrastrar ventana (sin empuje en bordes)", flush=True)
 print("Super+Alt+mouse: Arrastrar todo el escritorio", flush=True)
 print("Super+flechas: Navegacion via hyprland bind", flush=True)
 print("Super+Shift+flechas: Mover ventana activa via hyprland bind", flush=True)

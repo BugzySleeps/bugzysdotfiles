@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""storage — how much space is left, and what's eating it.
+
+  storage            drives + the biggest things in your home folder
+  storage <path>     the biggest things inside <path> (e.g. storage /, storage ~/.local)
+  storage -n 20      show more rows
+"""
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+HOME = os.path.expanduser("~")
+TTY = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def c(code, s):
+    return f"\033[{code}m{s}\033[0m" if TTY else s
+
+
+bold = lambda s: c("1", s)
+dim = lambda s: c("2", s)
+
+
+def human(kb):
+    n = kb * 1024
+    for unit in ("B", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return f"{n:.1f}{unit}" if unit in ("G", "T") else f"{n:.0f}{unit}"
+        n /= 1024
+
+
+def bar(frac, width=24):
+    frac = max(0.0, min(1.0, frac))
+    full = int(frac * width)
+    color = "32" if frac < 0.7 else "33" if frac < 0.9 else "31"
+    return c(color, "█" * full) + dim("░" * (width - full))
+
+
+def pretty(path):
+    return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + "/") else path
+
+
+def du(path, depth):
+    """{dir: size_kb} for every dir down to `depth`, staying on one filesystem."""
+    out = subprocess.run(["du", "-x", "-k", f"--max-depth={depth}", path],
+                         capture_output=True, text=True).stdout
+    sizes = {}
+    for line in out.splitlines():
+        kb, _, p = line.partition("\t")
+        if kb.isdigit():
+            sizes[p] = int(kb)
+    return sizes
+
+
+def big_files(path, limit):
+    out = subprocess.run(["find", path, "-xdev", "-type", "f", "-size", "+100M", "-printf", "%k\t%p\n"],
+                         capture_output=True, text=True).stdout
+    rows = []
+    for line in out.splitlines():
+        kb, _, p = line.partition("\t")
+        if kb.isdigit():
+            rows.append((int(kb), p))
+    return sorted(rows, reverse=True)[:limit]
+
+
+def drives():
+    out = subprocess.run(["df", "-k", "--output=source,target,size,used,avail",
+                          "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "squashfs",
+                          "-x", "fuse.AppImage", "-x", "overlay"],
+                         capture_output=True, text=True).stdout.splitlines()[1:]
+    rows, seen = [], set()
+    for line in out:
+        src, target, size, used, avail = line.split(None, 4)
+        if not src.startswith("/dev/") or src in seen or target.startswith("/tmp/.mount_"):
+            continue
+        seen.add(src)
+        rows.append((target, int(size), int(used), int(avail)))
+    return rows
+
+
+def section(title):
+    print("\n" + bold(title))
+
+
+def print_dirs(sizes, root, limit, total):
+    children = sorted(((kb, p) for p, kb in sizes.items() if os.path.dirname(p) == root and p != root),
+                      reverse=True)
+    if not children:
+        print(dim("  (nothing here)"))
+        return
+    namew = min(40, max(len(pretty(p)) for _, p in children[:limit]))
+    for kb, p in children[:limit]:
+        frac = kb / total if total else 0
+        print(f"  {human(kb):>7}  {bar(frac, 16)}  {pretty(p):<{namew}}", end="")
+        # peek one level in, so "~/.local 35G" says *what* in .local
+        # (if one folder is nearly all of it, keep going down: .local → share → Steam)
+        top, base = p, p
+        while True:
+            inner = sorted(((k, q) for q, k in sizes.items() if os.path.dirname(q) == top), reverse=True)[:3]
+            inner = [(k, q) for k, q in inner if k >= kb * 0.15 and k > 100 * 1024]
+            if len(inner) == 1 and inner[0][0] >= kb * 0.8 and any(os.path.dirname(q) == inner[0][1] for q in sizes):
+                top, last = inner[0][1], inner
+                continue
+            if not inner and top != p:
+                inner = last  # went one level too deep (nothing big down there): show the last folder
+            break
+        if inner:
+            print(dim("  ← " + ", ".join(f"{os.path.relpath(q, base)} {human(k)}" for k, q in inner)), end="")
+        print()
+    rest = sum(kb for kb, _ in children[limit:])
+    if rest:
+        print(dim(f"  {human(rest):>7}  …{len(children) - limit} more"))
+
+
+def cleanables(home_sizes):
+    """Things that are safe-ish to clear, with the command to do it."""
+    items = []
+
+    def add(path, how, kb=None):
+        if kb is None:
+            kb = home_sizes.get(path)
+            if kb is None and os.path.exists(path):
+                kb = du(path, 0).get(path, 0)
+        if kb and kb > 50 * 1024:
+            items.append((kb, path, how))
+
+    add(f"{HOME}/.cache", "rm -rf ~/.cache/*  (apps rebuild it)")
+    add(f"{HOME}/.local/share/Trash", "empty the trash")
+    add("/var/cache/distfiles", "sudo eclean-dist -d")
+    add(f"{HOME}/.cargo/registry", "cargo cache -a  (or rm -rf ~/.cargo/registry/cache)")
+    j = subprocess.run(["journalctl", "--disk-usage"], capture_output=True, text=True).stdout
+    for word in j.split():
+        if word[:-1].replace(".", "").isdigit() and word[-1] in "KMGT":
+            kb = float(word[:-1]) * {"K": 1, "M": 1024, "G": 1024 ** 2, "T": 1024 ** 3}[word[-1]]
+            add("/var/log/journal", "sudo journalctl --vacuum-size=200M", int(kb))
+            break
+    # Rust build dirs: <project>/target next to a Cargo.toml
+    for p, kb in home_sizes.items():
+        if os.path.basename(p) == "target" and os.path.exists(os.path.join(os.path.dirname(p), "Cargo.toml")):
+            add(p, f"cd {pretty(os.path.dirname(p))} && cargo clean", kb)
+    return sorted(items, reverse=True)
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return
+    limit = 10
+    if "-n" in args:
+        i = args.index("-n")
+        limit = int(args[i + 1])
+        del args[i:i + 2]
+    target = os.path.realpath(os.path.expanduser(args[0])) if args else HOME
+    if not os.path.isdir(target):
+        sys.exit(f"storage: {target}: not a folder")
+
+    if TTY:
+        print(dim("measuring…"), end="\r", flush=True)
+    with ThreadPoolExecutor() as pool:
+        f_dirs = pool.submit(du, target, 4)
+        f_files = pool.submit(big_files, target, limit)
+        f_drives = pool.submit(drives)
+        sizes, files, drive_rows = f_dirs.result(), f_files.result(), f_drives.result()
+        clean = cleanables(sizes) if target == HOME else []
+    if TTY:
+        print(" " * 20, end="\r")
+
+    section("Drives")
+    for mount, size, used, avail in drive_rows:
+        name = {"/": "/ (system + home)"}.get(mount, mount)
+        print(f"  {bar(used / size)}  {bold(human(avail)):>7} free of {human(size):<7} {dim(name)}")
+
+    total = sizes.get(target, 0)
+    section(f"Biggest in {pretty(target)}  {dim('(' + human(total) + ' total)')}")
+    print_dirs(sizes, target, limit, total)
+
+    if files:
+        section("Biggest files")
+        for kb, p in files:
+            print(f"  {human(kb):>7}  {pretty(p)}")
+
+    if clean:
+        section("Could free up")
+        for kb, p, how in clean:
+            print(f"  {human(kb):>7}  {pretty(p):<32} {dim(how)}")
+        print(dim(f"  ≈ {human(sum(k for k, _, _ in clean))} total"))
+    print()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

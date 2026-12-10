@@ -31,6 +31,13 @@ src=
 while :; do
     src=$(pick)
     sed "/^source *=/d; s|^method *= *pipewire|&\nsource = $src|" "$conf" > "$tmp"
+    # the microphone hears the phone across the room ~100x quieter than an output's own sound, so the fixed
+    # sensitivity the visualizers use for outputs leaves the bars flat: let cava scale the mic by itself
+    case $src in
+        *.monitor) ;;
+        *) sed -i "s/^autosens *=.*/autosens = 1/; /^sensitivity *=/d" "$tmp"
+           grep -q "^autosens" "$tmp" || sed -i "s/^\[general\]/&\nautosens = 1/" "$tmp" ;;
+    esac
     cava -p "$tmp" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do

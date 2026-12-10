@@ -1,0 +1,19 @@
+#!/bin/sh
+# SUPER + SHIFT + A: AirPods back and forth between this computer and the phone.
+# Connected here -> let go (the phone picks them up); not connected here -> take them from the phone.
+MAC=8C:C2:46:9D:1B:E1
+
+say() { notify-send -a AirPods -i audio-headphones -h string:x-canonical-private-synchronous:airpods "$1" "$2"; }
+
+if bluetoothctl info "$MAC" | grep -q "Connected: yes"; then
+    bluetoothctl disconnect "$MAC" >/dev/null 2>&1
+    say "AirPods → phone" "Let go here. Your phone takes them when it plays (or pick them in its Control Center)."
+else
+    bluetoothctl power on >/dev/null 2>&1
+    say "AirPods → computer" "Connecting…"
+    if timeout 20 bluetoothctl connect "$MAC" 2>/dev/null | grep -q "Connection successful"; then
+        say "AirPods → computer" "Connected."
+    else
+        say "AirPods didn't connect" "Make sure they're out of the case and nearby, then press again."
+    fi
+fi
